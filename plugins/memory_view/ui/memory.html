@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root {
+        color-scheme: dark;
+        --text: #dce2eb;
+        --muted: #9ca7b6;
+        --line: #343d4b;
+        --panel: #1c222d;
+        --accent: #8ab4f8;
+        --error: #ffb4bb;
+      }
+      :root[data-theme="light"] {
+        color-scheme: light;
+        --text: #242d3a;
+        --muted: #667080;
+        --line: #d9dee5;
+        --panel: #f5f7fa;
+        --accent: #1a73e8;
+        --error: #8b1b2c;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        color: var(--text);
+        font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI",
+          "Noto Sans JP", sans-serif;
+      }
+      body {
+        padding: 4px 0 8px;
+      }
+      .bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
+      }
+      .label {
+        color: var(--muted);
+        font-size: 11px;
+        letter-spacing: 0.02em;
+      }
+      button {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        color: var(--text);
+        border-radius: 6px;
+        padding: 3px 10px;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button:hover {
+        border-color: var(--accent);
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .status {
+        margin: 0 0 8px;
+        color: var(--muted);
+      }
+      .status[data-error="true"] {
+        color: var(--error);
+      }
+      pre {
+        margin: 0;
+        padding: 10px 12px;
+        max-height: 320px;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      .hint {
+        margin: 8px 0 0;
+        color: var(--muted);
+        font-size: 11px;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <span class="label" id="file-label">PERSONA.md</span>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    <p class="status" id="status" role="status">Loading…</p>
+    <pre id="content" hidden></pre>
+    <p class="hint" id="hint" hidden></p>
+
+    <script>
+      (() => {
+        "use strict";
+
+        const fileLabel = document.getElementById("file-label");
+        const refreshButton = document.getElementById("refresh");
+        const statusEl = document.getElementById("status");
+        const contentEl = document.getElementById("content");
+        const hintEl = document.getElementById("hint");
+
+        const labels = {
+          en: {
+            refresh: "Refresh",
+            loading: "Loading…",
+            empty: "No PERSONA.md in this workspace yet.",
+            noSession: "Open a project chat to view its PERSONA.md.",
+            error: "Could not read the workspace profile.",
+            hint: "Global ~/.sakana/persona.md is not shown in this version.",
+          },
+          ja: {
+            refresh: "更新",
+            loading: "読み込み中…",
+            empty: "このワークスペースにはまだ PERSONA.md がありません。",
+            noSession:
+              "プロジェクトのチャットを開くと PERSONA.md を表示できます。",
+            error: "ワークスペースのプロファイルを読み込めませんでした。",
+            hint: "グローバル ~/.sakana/persona.md はこの版では表示しません。",
+          },
+        };
+
+        let locale = "en";
+        let port = null;
+        let nextId = 1;
+        let sessionId = null;
+        const pending = new Map();
+
+        const t = (key) => (labels[locale] || labels.en)[key];
+
+        function applyTheme(theme) {
+          const mode = typeof theme === "string" ? theme : theme && theme.mode;
+          if (mode === "light" || mode === "dark") {
+            document.documentElement.dataset.theme = mode;
+          }
+        }
+
+        function send(message) {
+          if (port) port.postMessage({ jsonrpc: "2.0", ...message });
+        }
+
+        function call(method, params) {
+          return new Promise((resolve, reject) => {
+            if (!port) {
+              reject(new Error("the host bridge is not ready"));
+              return;
+            }
+            const id = nextId++;
+            pending.set(id, { resolve, reject });
+            send({ id, method, params });
+          });
+        }
+
+        function setStatus(message, isError = false) {
+          statusEl.textContent = message;
+          statusEl.dataset.error = isError ? "true" : "false";
+          statusEl.hidden = message === "";
+        }
+
+        function decodeBase64(value) {
+          const binary = atob(value);
+          const bytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index += 1) {
+            bytes[index] = binary.charCodeAt(index);
+          }
+          return new TextDecoder().decode(bytes);
+        }
+
+        function reportSize() {
+          const height = Math.ceil(
+            document.documentElement.getBoundingClientRect().height
+          );
+          if (height > 0) send({ method: "ui/resize", params: { height } });
+        }
+
+        async function load() {
+          refreshButton.disabled = true;
+          contentEl.hidden = true;
+          hintEl.hidden = true;
+          setStatus(t("loading"));
+          try {
+            if (!sessionId) {
+              const session = await call("session/read", {});
+              sessionId =
+                session && typeof session.id === "string" ? session.id : null;
+            }
+            if (!sessionId) {
+              setStatus(t("noSession"));
+              return;
+            }
+
+            let file;
+            try {
+              file = await call("workspace/read-file", {
+                path: "PERSONA.md",
+                sessionId,
+              });
+            } catch (error) {
+              const message = String((error && error.message) || error);
+              if (
+                /not found|no such file|enoent|does not exist/i.test(message)
+              ) {
+                setStatus(t("empty"));
+              } else {
+                setStatus(t("error"), true);
+                console.warn("memory-view:", message);
+              }
+              hintEl.hidden = false;
+              hintEl.textContent = t("hint");
+              return;
+            }
+
+            const value = decodeBase64(file.base64);
+            if (value.trim() === "") {
+              setStatus(t("empty"));
+              hintEl.hidden = false;
+              hintEl.textContent = t("hint");
+              return;
+            }
+
+            contentEl.textContent = value;
+            contentEl.hidden = false;
+            setStatus("");
+            hintEl.hidden = false;
+            hintEl.textContent = t("hint");
+          } catch (error) {
+            setStatus(t("error"), true);
+            console.warn("memory-view:", error);
+          } finally {
+            refreshButton.disabled = false;
+            reportSize();
+          }
+        }
+
+        function onPortMessage(event) {
+          const message = event.data;
+          if (!message || message.jsonrpc !== "2.0") return;
+          if (message.id === undefined || message.method !== undefined) return;
+          const waiter = pending.get(message.id);
+          if (!waiter) return;
+          pending.delete(message.id);
+          if (message.error) {
+            waiter.reject(new Error(message.error.message || "request failed"));
+          } else {
+            waiter.resolve(message.result);
+          }
+        }
+
+        function onInit(event) {
+          if (event.source !== window.parent) return;
+          const message = event.data;
+          const nextPort = event.ports && event.ports[0];
+          if (
+            !message ||
+            message.jsonrpc !== "2.0" ||
+            message.method !== "ui/init" ||
+            !nextPort
+          ) {
+            return;
+          }
+
+          window.removeEventListener("message", onInit);
+          port = nextPort;
+          port.onmessage = onPortMessage;
+
+          const params = message.params || {};
+          locale =
+            typeof params.locale === "string" &&
+            params.locale.toLowerCase().startsWith("ja")
+              ? "ja"
+              : "en";
+          applyTheme(params.theme);
+          document.documentElement.lang = locale;
+          refreshButton.textContent = t("refresh");
+          fileLabel.textContent = "PERSONA.md";
+          hintEl.hidden = false;
+          hintEl.textContent = t("hint");
+
+          send({ method: "ui/ready" });
+          load();
+        }
+
+        window.addEventListener("message", onInit);
+        refreshButton.addEventListener("click", () => {
+          sessionId = null;
+          load();
+        });
+        new ResizeObserver(reportSize).observe(document.documentElement);
+        window.addEventListener("load", reportSize);
+        document.documentElement.dataset.theme = "dark";
+      })();
+    </script>
+  </body>
+</html>
