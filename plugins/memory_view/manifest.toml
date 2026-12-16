@@ -1,0 +1,23 @@
+name = "Memory"
+version = "0.1.0"
+description = "View the workspace persona and long-term memory (PERSONA.md)."
+kind = "ui.plugin"
+api_version = "1.0.0"
+
+[[contributes.surfaces]]
+slot = "plugin.settings"
+entry = "ui/memory.html"
+title = "Memory"
+target = "self"
+
+[permissions]
+host_api = ["session.read", "config.read"]
+
+[[permissions.workspace_files]]
+operations = ["read"]
+extensions = ["*"]
+mime_types = ["text/*", "application/x-empty"]
+max_bytes = 16384
+
+[limits]
+boot_timeout_ms = 3000
